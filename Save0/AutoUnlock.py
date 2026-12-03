@@ -15,8 +15,9 @@
 #      Unlocks.Grass（它每级木头价格按 5 倍涨，会无限刷木头、饿死其它升级）。
 #
 # 为什么用 import 而不是"切换运行中的脚本"：
-#   这个存档已解锁 Unlocks.Import，但没有 Megafarm（spawn_drone 不可用），
-#   游戏也没有 exec() / 运行时切换脚本的接口；import 一个文件会把它整个执行一遍且只执行一次。
+#   游戏没有 exec() / 运行时切换正在执行的脚本的接口；import 一个文件会把它整个
+#   执行一遍且只执行一次。Megafarm 的 spawn_drone() 只是并行跑函数，并不能把
+#   "当前脚本"换成另一个文件，所以调度仍靠 import + prepare()/run_once()。
 #   5 个产资源脚本原本顶层都是 while True，直接 import 会让主控永远拿不回控制权。
 #   因此它们都改成 prepare() + run_once()，顶层无限循环放在 __main__ 里：
 #   独立运行行为不变，被 AutoUnlock.py 导入时只暴露"跑一轮"的接口，可按目标库存调用。
@@ -25,11 +26,17 @@
 #   Items.Hay              -> hay.py
 #   Items.Wood             -> woods.py
 #   Items.Carrot           -> carrots.py
-#   Items.Pumpkin          -> pumpkin.py        （种南瓜要胡萝卜，调用前先用 carrots.py 补足种子）
+#   Items.Pumpkin          -> pumpkin.py
 #   Items.Gold             -> AutoMazes.py
 #   Items.Weird_Substance  -> woods.py          （woods.py 施肥催熟，感染株收获时产出奇怪物质）
 #   缺金币时若 AutoMazes.py 提示缺 Items.Weird_Substance，先调用 woods.py 刷够
 #   一次迷宫所需的量，再回到 AutoMazes.py。
+#
+# 耗材自动补给（本版改动）：各产线脚本自己在 run_once() 开头用 get_cost() 检查
+#   种植耗材，不够铺满全场一轮就切到对应产线把该耗材刷到 10k，再 prepare() 切回
+#   最初的脚本。依赖单向：hay / woods -> carrots -> pumpkin -> cactus / sunflower。
+#   因此这里不再需要"刷南瓜时定期回 carrots.py 补种子"的特判（旧逻辑只补 3 轮用量，
+#   会在胡萝卜断种时让 plant() 反复失败）；水 / 肥料由游戏每 10s 自动补给，无产线可切。
 #   调度器严格串行：任何时刻只有一个 run_once() 在跑，换产线会 prepare() -> clear()。
 #
 # 关于 output.txt：它是游戏输出日志，脚本内没有读文件的接口，
@@ -93,8 +100,6 @@ ITEM_WEIGHT = {
 
 MAX_ROUNDS = 600            # 单种资源最多跑多少轮，之后回到外层重新评估
 CHECK_EVERY = 6            # 刷资源时每隔多少轮重新检查一次科技树
-PUMPKIN_SEED_ROUNDS = 3     # 每次补货给 pumpkin.py 预留够铺满全场 3 轮的胡萝卜种子
-PUMPKIN_CHECK_EVERY = 20    # 刷南瓜时每隔多少轮检查一次胡萝卜种子
 
 current = [""]
 blocked = []
@@ -225,16 +230,7 @@ def run_with(mod, name, item, target, stall_limit, u, level):
 			# 刚买过升级可能扣掉了这个资源：重置基准，别把扣库存误判成"卡住"
 			last = num_items(item)
 			stall = 0
-		# 南瓜每株都要扣胡萝卜，目标较大时中途会断种；定期回 carrots.py 补一批再切回来
-		if item == Items.Pumpkin and rounds % PUMPKIN_CHECK_EVERY == 0:
-			seed = get_cost(Entities.Pumpkin)
-			if Items.Carrot in seed:
-				W = get_world_size()
-				min_seed = seed[Items.Carrot] * W * W
-				if num_items(Items.Carrot) < min_seed:
-					quick_print("pumpkin.py low on carrot seeds -> carrots.py")
-					ensure_carrots_for_pumpkins(u, level)
-					switch(mod, name)
+		# 耗材不足由 mod.run_once() 开头的 ensure_supplies() 自动补到 10k 并切回本产线
 		mod.run_once()
 		rounds = rounds + 1
 		now = num_items(item)
@@ -249,18 +245,6 @@ def run_with(mod, name, item, target, stall_limit, u, level):
 	if rounds >= MAX_ROUNDS:
 		quick_print(name, "batch limit reached, re-evaluate", item, num_items(item), "/", target)
 	return True
-
-
-def ensure_carrots_for_pumpkins(u, level):
-	# pumpkin.py 每次 plant(Entities.Pumpkin) 都扣胡萝卜；先用 carrots.py 备好种子
-	seed = get_cost(Entities.Pumpkin)
-	if (Items.Carrot in seed) == False:
-		return
-	W = get_world_size()
-	need = seed[Items.Carrot] * W * W * PUMPKIN_SEED_ROUNDS
-	if num_items(Items.Carrot) < need:
-		quick_print("pumpkin.py needs carrot seeds -> carrots.py")
-		run_with(carrots, "carrots.py", Items.Carrot, need, STALL_LIMITS[Items.Carrot], u, level)
 
 
 def ensure_substance(u, level):
@@ -311,8 +295,6 @@ def farm(item, target, u, level):
 	name = entry[0]
 	if item == Items.Gold:
 		return farm_gold(target, u, level)
-	if item == Items.Pumpkin:
-		ensure_carrots_for_pumpkins(u, level)
 	return run_with(mod, name, item, target, STALL_LIMITS[item], u, level)
 
 

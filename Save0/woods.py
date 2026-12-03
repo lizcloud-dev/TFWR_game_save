@@ -15,6 +15,27 @@
 # 感染不会自行扩散；只有 use_item(Items.Weird_Substance) 会翻转感染态，
 # 而它用在灌木上是"生成迷宫"，会毁掉整片农场，所以本脚本只产出、绝不消耗它。
 # AutoUnlock.py 缺 Items.Wood / Items.Weird_Substance 时都会调用本脚本的 run_once()。
+#
+# ---------------------------------------------------------------------------
+# 巨型农场（Unlocks.Megafarm）：按行切成 min(max_drones(), W) 段并行作业。
+#   - 子机内存互不共享：施肥轮换用的 round_no 由父机算好后通过参数列表传进去，
+#     所有子机看到同一个轮次，不会各自错开；返回值由 wait_for() 取回。
+#   - run_once() 返回前 wait_for() 全部子机，保证换产线时 prepare() -> clear() 安全。
+#   - 每台机只碰自己行段的格子；水位逐格读取、肥料库存是全局的，
+#     FERT_RESERVE / FERT_SHARE 的限速在并行下依旧按全场 1/FERT_SHARE 生效。
+#   - 段内蛇形走位，子机只 go_to() 一次到段首，不再逐格 go_to。
+#   - 未解锁 Megafarm 时自动退回原来的单无人机路径。
+# ---------------------------------------------------------------------------
+# 耗材自动补给：树 / 灌木的 get_cost() 无种植耗材；真正消耗的水与肥料由游戏
+# 每 10s 自动补给（docs/unlocks/watering.md、fertilizer.md），没有产线能刷到
+# 10k，所以 SUPPLIERS 为空、本脚本不会切换产线。脚本内的 WATER_RESERVE /
+# FERT_RESERVE 已经做了限速，库存见底就跳过浇水 / 施肥，木头照常产。
+# ---------------------------------------------------------------------------
+
+RESTOCK_TO = 10000
+RESTOCK_ROUNDS = 400
+SUPPLIERS = []
+INPUT_ENTITIES = [Entities.Tree, Entities.Bush]
 
 FILL_WITH_BUSHES = True
 # True : 另一半格子种灌木（不是树，不会拖慢树），继续产木头，总产量更高
@@ -32,13 +53,88 @@ WATER_RESERVE = 30
 MAX_WATER_DOSES = 4        # 1 桶水 +0.25，最多补到 1.0
 
 round_no = [0]             # 用列表存轮次，避免依赖 global
+job = [[0]]                # 当前行段的只读参数 [round_no]，每台无人机各有一份
 
 
 def go_to(tx, ty):
-	while get_pos_x() != tx:
-		move(East)
-	while get_pos_y() != ty:
-		move(North)
+	# 环绕网格上的最短走位：东/西、南/北各取较近的一侧，最多 W 步；
+	# 原来只向东/北最多 2*(W-1) 步。多无人机时每台机每轮都要赶回自己的行段，
+	# 这段赶路按机数放大，所以逐一改成双向走位（与 sunflower.py 一致）。
+	W = get_world_size()
+	dx = (tx - get_pos_x()) % W
+	if dx <= W // 2:
+		for i in range(dx):
+			move(East)
+	else:
+		for i in range(W - dx):
+			move(West)
+	dy = (ty - get_pos_y()) % W
+	if dy <= W // 2:
+		for i in range(dy):
+			move(North)
+	else:
+		for i in range(W - dy):
+			move(South)
+
+
+def fleet_size(W):
+	if num_unlocked(Unlocks.Megafarm) == 0:
+		return 1
+	n = max_drones()
+	if n > W:
+		n = W
+	if n < 1:
+		n = 1
+	return n
+
+
+def parallel(task, W, p):
+	# task(y0, y1, W, p)：跑 [y0,y1) 行，返回可累加的数值
+	n = fleet_size(W)
+	if n == 1:
+		return task(0, W, W, p)
+	handles = []
+	fallback = []
+	b = 1
+	while b < n:
+		y0 = b * W // n
+		y1 = (b + 1) * W // n
+		# spawn_drone() 让子机出生在父机当前位置：父机先走到段首，子机就直接
+		# 在自己的行段开工，不必再从远处赶路（这段赶路会按无人机数量放大）
+		go_to(0, y0)
+		d = spawn_drone(task, y0, y1, W, p)
+		if d == None:
+			fallback.append([y0, y1])
+		else:
+			handles.append(d)
+		b = b + 1
+	total = task(0, W // n, W, p)
+	for f in fallback:
+		total = total + task(f[0], f[1], W, p)
+	for d in handles:
+		total = total + wait_for(d)
+	return total
+
+
+def walk_band(x0, x1, y0, y1):
+	# 蛇形走完 [x0,x1) x [y0,y1)，每格调用 work_tile(x, y)
+	first = x0
+	if y0 % 2 != 0:
+		first = x1 - 1
+	go_to(first, y0)
+	for y in range(y0, y1):
+		for i in range(x1 - x0):
+			if y % 2 == 0:
+				x = x0 + i
+				step = East
+			else:
+				x = x1 - 1 - i
+				step = West
+			work_tile(x, y)
+			if i < x1 - x0 - 1:
+				move(step)
+		if y < y1 - 1:
+			move(North)
 
 
 def keep_wet():
@@ -94,9 +190,8 @@ def force_grow(entity):
 	return fertilized
 
 
-def visit(x, y, want):
-	go_to(x, y)
-	# 统一翻成土壤，防止草地自动长草占掉补种的位置
+def visit(x, y, want, r):
+	# 无人机已在该格；地面统一翻成 Soil，防止草地自动长草占掉补种的位置
 	if get_ground_type() != Grounds.Soil:
 		till()
 	keep_wet()
@@ -105,7 +200,7 @@ def visit(x, y, want):
 		return                 # plant() 失败（耗材不足），留空等下一轮，别浪费肥料
 	if FERTILIZE == False or can_harvest():
 		return
-	if (x + y + round_no[0]) % FERT_SHARE != 0:
+	if (x + y + r) % FERT_SHARE != 0:
 		return                 # 本轮不轮到这格，让它自然长
 	if want == Entities.Bush and num_items(Items.Fertilizer) <= FERT_BUSH_MIN:
 		return                 # 肥料紧张时优先留给产量更高的树
@@ -117,17 +212,53 @@ def visit(x, y, want):
 		keep_wet()
 
 
-def run_once():
+def work_tile(x, y):
+	if (x + y) % 2 == 0:
+		visit(x, y, Entities.Tree, job[0][0])
+	elif FILL_WITH_BUSHES:
+		visit(x, y, Entities.Bush, job[0][0])
+	else:
+		keep_empty()
+
+
+def wood_band(y0, y1, W, p):
+	job[0] = p                 # p = [本轮轮次]，每台机只写自己的那份
+	walk_band(0, W, y0, y1)
+	return 0
+
+
+def restock(item, name, mod):
+	# 切到耗材产线刷到 10k，再切回最初的脚本：prepare() -> clear() 重建布局、销毁子机
+	if num_items(item) >= RESTOCK_TO:
+		return
+	quick_print("woods.py: low on", item, "->", name, "until", RESTOCK_TO)
+	mod.prepare()
+	r = 0
+	while num_items(item) < RESTOCK_TO and r < RESTOCK_ROUNDS:
+		mod.run_once()
+		r = r + 1
+	quick_print("woods.py: back from", name, item, num_items(item))
+	prepare()
+
+
+def ensure_supplies():
+	# 每轮开头调用；用 get_cost() 动态读种植成本，SUPPLIERS 为空时不切换产线
 	W = get_world_size()
-	for y in range(W):
-		for x in range(W):
-			if (x + y) % 2 == 0:
-				visit(x, y, Entities.Tree)
-			elif FILL_WITH_BUSHES:
-				visit(x, y, Entities.Bush)
-			else:
-				go_to(x, y)
-				keep_empty()
+	for entity in INPUT_ENTITIES:
+		cost = get_cost(entity)
+		for item in cost:
+			if num_items(item) >= cost[item] * W * W:
+				continue
+			for s in SUPPLIERS:
+				if s[0] == item:
+					restock(item, s[1], s[2])
+					break
+
+
+def run_once():
+	ensure_supplies()
+	W = get_world_size()
+	parallel(wood_band, W, [round_no[0]])
 	round_no[0] = round_no[0] + 1
 
 
