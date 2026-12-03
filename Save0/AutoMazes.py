@@ -3,11 +3,15 @@
 # 否则迷宫会被世界边界截断，铺不满整张图。
 # 当前存档未解锁字典/集合与 abs()，所以用一维列表 visited[y * W + x] 记录已访问的格子，
 # 用"走一步后到宝藏的平方距离"给四个方向排序，实现带回溯的启发式深度优先寻路。
+# prepare() / run_once() 供 AutoUnlock.py 在缺 Items.Gold 时按目标数量调用；
+# 顶层无限循环放在 __main__ 里，避免 import 时阻塞主控脚本。
 
 DIRS = [North, East, South, West]   # 0=北 1=东 2=南 3=西
 BACK = [South, West, North, East]   # 反方向，用于回溯
 DX = [0, 1, 0, 0 - 1]
 DY = [1, 0, 0 - 1, 0]
+
+waiting = [False]          # 用列表存"缺物质"提示状态，避免依赖 global
 
 
 def in_maze():
@@ -98,22 +102,30 @@ def spawn_maze(size, substance):
 	return measure() != None
 
 
-size = get_world_size()
+def prepare():
+	# 启动时若脚下已是迷宫（上次脚本中断留下的），先解掉再刷新
+	if in_maze():
+		solve_maze(get_world_size())
+	waiting[0] = False
 
-# 启动时若脚下已是迷宫（上次脚本中断留下的），先解掉再刷新
-if in_maze():
-	solve_maze(size)
 
-waiting = False
-while True:
+def run_once():
+	# 返回 True 表示本轮解掉了一个宝藏（金币增加）；缺 Weird_Substance 时返回 False，
+	# 由 AutoUnlock.py 捕获后调用 woods.py 补足。
 	size = get_world_size()
 	substance = size * 2 ** (num_unlocked(Unlocks.Mazes) - 1)
 	if num_items(Items.Weird_Substance) < substance:
-		if waiting == False:
-			quick_print("Not enough Weird_Substance, waiting for refill")
-			waiting = True
-		pass
-	else:
-		waiting = False
-		if spawn_maze(size, substance):
-			solve_maze(size)
+		if waiting[0] == False:
+			quick_print("Not enough Items.Weird_Substance, waiting for refill")
+			waiting[0] = True
+		return False
+	waiting[0] = False
+	if spawn_maze(size, substance):
+		return solve_maze(size)
+	return False
+
+
+if __name__ == "__main__":
+	prepare()
+	while True:
+		run_once()

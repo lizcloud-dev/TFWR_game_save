@@ -19,9 +19,9 @@
 # 成熟南瓜不再动它，避免每轮扫描都为 36 格多花一次 200 ticks 的浇水动作。
 # 绝不施肥：施肥会让作物感染，收获时一半产量变成 Weird_Substance，是净亏损。
 #
-# 耗材（种植消耗胡萝卜）按要求暂不管理：plant() 失败就留空，下一轮继续重试，
-# 只提示一次。存档未解锁字典/集合、min/max/abs、多无人机，故只用函数、列表、
-# 循环和基础运算；状态码用常量而非负数，避免依赖一元负号。
+# 耗材（种植消耗胡萝卜）由 AutoUnlock.py 在调用前补足；plant() 失败就留空，
+# 下一轮继续重试，只提示一次。
+# prepare() / run_once() 供 AutoUnlock.py 按目标库存调用，一次只扫一轮。
 
 WATER_MIN = 0.75
 READY_LIMIT = 2          # measure() 不可用时，连续 2 轮"全格成熟"才收
@@ -31,6 +31,7 @@ MERGE_OK = 1             # 已确认整块田属于同一个巨型南瓜
 MERGE_SPLIT = 2          # ID 有效但还没连成整块
 
 log = [0]                # log[0]: 耗材不足提示是否已打印
+ready = [0]              # ready[0]: 连续"全格成熟"轮数，跨 run_once() 保存
 
 
 def go_to(tx, ty):
@@ -125,29 +126,36 @@ def clear_field(W):
 		move(North)
 
 
-clear()                  # 清掉旧布局/作物并回到 (0,0)，水位会保留
+def prepare():
+	clear()                  # 清掉旧布局/作物并回到 (0,0)，水位会保留
+	ready[0] = 0
+	log[0] = 0
 
-while True:
+
+def run_once():
+	# 一次只扫一遍全田；达到合并条件才 harvest()，否则留到下一轮继续长
 	W = get_world_size()
-	ready = 0
-	status = MERGE_UNKNOWN
-	while True:
-		go_to(0, 0)
-		good = sweep(W)
-		if good == W * W:
-			ready = ready + 1
-			status = merge_status(W)
-			# ID 确认合并就立刻收；否则连续 READY_LIMIT 轮全格成熟也收，
-			# 避免 measure() 行为异常时永远等下去
-			if status == MERGE_OK or ready >= READY_LIMIT:
-				break
-		else:
-			ready = 0
-
-	before = num_items(Items.Pumpkin)
 	go_to(0, 0)
-	harvest()                # 一次收走整个 6x6 巨型南瓜
-	after = num_items(Items.Pumpkin)
-	if status == MERGE_SPLIT:
-		clear_field(W)       # 只收掉了一小块，清干净再重新铺满
-	quick_print("pumpkin +", after - before, "total", after, "merge", status)
+	good = sweep(W)
+	if good == W * W:
+		ready[0] = ready[0] + 1
+		status = merge_status(W)
+		# ID 确认合并就立刻收；否则连续 READY_LIMIT 轮全格成熟也收，
+		# 避免 measure() 行为异常时永远等下去
+		if status == MERGE_OK or ready[0] >= READY_LIMIT:
+			before = num_items(Items.Pumpkin)
+			go_to(0, 0)
+			harvest()                # 一次收走整个 6x6 巨型南瓜
+			after = num_items(Items.Pumpkin)
+			if status == MERGE_SPLIT:
+				clear_field(W)       # 只收掉了一小块，清干净再重新铺满
+			quick_print("pumpkin +", after - before, "total", after, "merge", status)
+			ready[0] = 0
+	else:
+		ready[0] = 0
+
+
+if __name__ == "__main__":
+	prepare()
+	while True:
+		run_once()

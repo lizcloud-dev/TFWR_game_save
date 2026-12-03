@@ -12,7 +12,7 @@
 #   灌木不拖慢树还继续产 wood。胡萝卜区在中间，扩大任一种供给区都只会吃掉胡萝卜列。
 #
 # 关键实现：
-#   - 存档未解锁 Costs/get_cost，不写死成本：初值取 2**(num_unlocked(Unlocks.Carrots)-1)，
+#   - 不写死成本：初值取 2**(num_unlocked(Unlocks.Carrots)-1)，
 #     第一次成功 plant(Entities.Carrot) 后用 num_items() 前后差值实测真实的 hay/wood 单价。
 #   - 只有 plant() 真的成功才算种下；任一种耗材不够就留空，下一轮再补，供给区继续生产，绝不透支。
 #   - 每轮按"够补种几轮胡萝卜"的归一化缺口，最多调整 1 列：谁缺就把一列胡萝卜改给谁，
@@ -20,7 +20,7 @@
 #   - 草复长最快，供给不足时对草区加做额外巡逻，多收几遍 hay，把更多列留给胡萝卜。
 #   - 浇水把生长速度线性提到最高 5x；肥料会让作物感染（收获时一半产量变 Weird_Substance），
 #     对胡萝卜是净亏损，因此全程不施肥。
-#   - 未解锁字典/集合、min/max/abs、复种、多无人机，代码只用函数、循环和基础运算。
+#   - prepare() / run_once() 供 AutoUnlock.py 缺 Items.Carrot 时按目标数量调用。
 
 WATER_MIN = 0.75
 WATER_RESERVE = 30      # 存水低于此值暂停浇水，等每 10s 的自动补水
@@ -124,7 +124,9 @@ def supply_sweep(x0, x1, size, is_grass):
 					plant(want)
 
 
-clear()   # 清掉旧布局/迷宫并回到 (0,0)，不影响物品库存
+def prepare():
+	clear()   # 清掉旧布局/迷宫并回到 (0,0)，不影响物品库存
+
 
 size = get_world_size()
 n_grass = size // 3
@@ -142,7 +144,12 @@ cost_h = 2 ** (num_unlocked(Unlocks.Carrots) - 1)
 cost_w = cost_h
 quick_print("carrot cost (estimate):", cost_h, "hay +", cost_w, "wood")
 
-while True:
+
+def run_once():
+	global n_grass
+	global n_wood
+	global cost_h
+	global cost_w
 	size = get_world_size()
 	# 扩地后重新夹紧分区，始终至少留 1 列胡萝卜、1 列草、1 列木
 	if n_grass + n_wood > size - 1:
@@ -218,3 +225,9 @@ while True:
 	while num_items(Items.Wood) < need_w and sweeps < MAX_SWEEPS:
 		supply_sweep(size - n_wood, size, size, False)
 		sweeps = sweeps + 1
+
+
+if __name__ == "__main__":
+	prepare()
+	while True:
+		run_once()
