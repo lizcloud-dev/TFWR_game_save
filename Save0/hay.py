@@ -16,7 +16,7 @@
 #     prepare() -> clear() 不会误杀仍在工作的子机（clear() 会销毁所有无人机）。
 #   - 子机只在自己的行段内作业，格子互不重叠，不会有两机同格抢收 / 重复翻地；
 #     get_water() 是逐格的，也不会互相冲掉水位。
-#   - 子机只需 go_to() 一次到段首，段内蛇形每格 1 步，比逐格 go_to 省大量 tick。
+#   - 父机先走到段首再 spawn_drone()，子机直接出生在自己的行段；段内蛇形每格 1 步。
 #   - 未解锁 Megafarm 时 fleet_size() 返回 1，自动退回原来的单无人机路径。
 # 这组 fleet_size()/parallel()/walk_band() 在四个产线脚本里各存一份，
 # 故意不抽成公共模块：避免 import 顺序 / 循环导入影响 AutoUnlock.py。
